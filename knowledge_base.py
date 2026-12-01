@@ -2,6 +2,53 @@ def cf_combine(cf1: float, cf2: float) -> float:
     """Menggabungkan dua nilai Certainty Factor dengan tanda yang sama."""
     return cf1 + cf2 * (1.0 - cf1)
 
+
+def get_ideal_standards() -> list[dict]:
+    """Daftar standar sudut ideal form lari berdasarkan Knowledge Base."""
+    return [
+        {
+            "aspek": "Postur Tubuh (Trunk Lean)",
+            "ideal": "5° – 16°",
+            "keterangan": "Condong ringan ke depan dari pergelangan kaki",
+            "metric_key": "avg_trunk_lean",
+            "unit": "°",
+            "is_ideal": lambda v: 5.0 <= v <= 16.0,
+        },
+        {
+            "aspek": "Langkah Kaki (Tulang Kering)",
+            "ideal": "≤ 11°",
+            "keterangan": "Tulang kering tegak saat kontak awal (initial contact)",
+            "metric_key": "landing_shin_angle",
+            "unit": "°",
+            "is_ideal": lambda v: v <= 11.0,
+        },
+        {
+            "aspek": "Langkah Kaki (Sudut Tungkai)",
+            "ideal": "≤ 16°",
+            "keterangan": "Pendaratan kaki dekat di bawah pinggul / pusat massa",
+            "metric_key": "landing_leg_angle",
+            "unit": "°",
+            "is_ideal": lambda v: v <= 16.0,
+        },
+        {
+            "aspek": "Langkah Kaki (Sudut Lutut)",
+            "ideal": "≤ 160°",
+            "keterangan": "Lutut sedikit menekuk saat mendarat untuk meredam benturan",
+            "metric_key": "landing_knee_angle",
+            "unit": "°",
+            "is_ideal": lambda v: v <= 160.0,
+        },
+        {
+            "aspek": "Gerakan Lengan (Sudut Siku)",
+            "ideal": "70° – 105°",
+            "keterangan": "Ayunan siku kompak dan rileks di kisaran 90°",
+            "metric_key": "avg_elbow_angle",
+            "unit": "°",
+            "is_ideal": lambda v: 70.0 <= v <= 105.0,
+        },
+    ]
+
+
 def _evaluasi_langkah(metrics: dict) -> dict:
     shin = metrics["landing_shin_angle"]
     leg = metrics.get("landing_leg_angle")      # pinggul -> pergelangan vs vertikal
@@ -21,7 +68,6 @@ def _evaluasi_langkah(metrics: dict) -> dict:
         evidence.append(("lutut hampir lurus saat mendarat", 0.50))
 
     if not evidence:
-        # keyakinan "bagus" lebih rendah jika hanya shin yang tersedia
         cf = 0.85 if leg is not None and ahead is not None else 0.70
         return {
             "level": "ideal",
@@ -49,9 +95,9 @@ def _evaluasi_langkah(metrics: dict) -> dict:
         "cf": cf,
     }
 
+
 def evaluate_running_form(metrics: dict) -> dict:
     trunk = metrics["avg_trunk_lean"]
-    shin_angle = metrics["landing_shin_angle"]
     elbow = metrics["avg_elbow_angle"]
 
     # --- 1. EVALUASI POSTUR TUBUH ---
@@ -79,8 +125,8 @@ def evaluate_running_form(metrics: dict) -> dict:
 
     # --- 2. EVALUASI LANGKAH KAKI (BERDASARKAN SUDUT PENDARATAN / INITIAL CONTACT) ---
     langkah_result = _evaluasi_langkah(metrics)
-    cf_langkah = langkah_result.pop("cf")
-    
+    langkah_result.pop("cf")
+
     # --- 3. EVALUASI GERAKAN LENGAN ---
     if 70.0 <= elbow <= 105.0:
         cf_lengan = 0.90

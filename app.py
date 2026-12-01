@@ -4,7 +4,7 @@ import tempfile
 import streamlit as st
 
 from biomechanics import RunningBiomechanicsAnalyzer
-from knowledge_base import evaluate_running_form
+from knowledge_base import evaluate_running_form, get_ideal_standards
 
 st.set_page_config(
     page_title="RunFormers - Analisis Form Lari",
@@ -13,13 +13,28 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+_CSS_CACHE: dict[str, str] = {}
+_ICON_CACHE: dict[str, str] = {}
+
+
+def load_css(filepath: str) -> str:
+    if filepath not in _CSS_CACHE:
+        with open(filepath, "r", encoding="utf-8") as f:
+            _CSS_CACHE[filepath] = f.read()
+    return _CSS_CACHE[filepath]
+
+
 def get_icon_uri(icon_name: str) -> str:
+    if icon_name in _ICON_CACHE:
+        return _ICON_CACHE[icon_name]
+
     if os.path.exists(icon_name):
         ext = os.path.splitext(icon_name)[1].lower()
         mime = "image/svg+xml" if ext == ".svg" else "image/png"
         with open(icon_name, "rb") as f:
             b64 = base64.b64encode(f.read()).decode("utf-8")
-        return f"data:{mime};base64,{b64}"
+        _ICON_CACHE[icon_name] = f"data:{mime};base64,{b64}"
+        return _ICON_CACHE[icon_name]
 
     base_name = os.path.splitext(os.path.basename(icon_name))[0]
     for ext, mime in [(".svg", "image/svg+xml"), (".png", "image/png"), (".webp", "image/webp")]:
@@ -27,8 +42,12 @@ def get_icon_uri(icon_name: str) -> str:
         if os.path.exists(filepath):
             with open(filepath, "rb") as f:
                 b64 = base64.b64encode(f.read()).decode("utf-8")
-            return f"data:{mime};base64,{b64}"
+            _ICON_CACHE[icon_name] = f"data:{mime};base64,{b64}"
+            return _ICON_CACHE[icon_name]
+
+    _ICON_CACHE[icon_name] = ""
     return ""
+
 
 def render_icon(icon_name: str, size: int = 22) -> str:
     uri = get_icon_uri(icon_name)
@@ -36,28 +55,65 @@ def render_icon(icon_name: str, size: int = 22) -> str:
         return ""
     return f'<img src="{uri}" width="{size}" height="{size}" style="object-fit:contain; display:block;" />'
 
-# Muat file CSS eksternal
-with open("assets/style.css", "r", encoding="utf-8") as f:
-    st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
 
-# State navigasi halaman dan data hasil analisis (kosong di awal)
+def render_ideal_standards_table(has_video: bool, user_metrics: dict):
+    """Menampilkan tabel referensi sudut ideal dari Knowledge Base."""
+    standards = get_ideal_standards()
+    rows_html = ""
+    for item in standards:
+        key = item["metric_key"]
+        if has_video and key in user_metrics:
+            val = user_metrics[key]
+            status_cls = "val-ok" if item["is_ideal"](val) else "val-warn"
+            measured_cell = f'<span class="{status_cls}">{val:.1f}{item["unit"]}</span>'
+        else:
+            measured_cell = '<span style="color:#64748B;">—</span>'
+
+        rows_html += (
+            f'<tr>'
+            f'<td><strong>{item["aspek"]}</strong><span class="ideal-desc-sub">{item["keterangan"]}</span></td>'
+            f'<td><span class="ideal-pill">{item["ideal"]}</span></td>'
+            f'<td>{measured_cell}</td>'
+            f'</tr>'
+        )
+
+    st.markdown(
+        f'<div class="ideal-ref-box">'
+        f'<div class="ideal-ref-header"><span>Standar Sudut Ideal (Knowledge Base)</span></div>'
+        f'<table class="ideal-ref-table">'
+        f'<thead><tr><th>Parameter Biomekanika</th><th>Standar Ideal</th><th>Rata-rata Anda</th></tr></thead>'
+        f'<tbody>{rows_html}</tbody>'
+        f'</table>'
+        f'</div>',
+        unsafe_allow_html=True
+    )
+
+
+# Muat file CSS eksternal
+st.markdown(f"<style>{load_css('assets/style.css')}</style>", unsafe_allow_html=True)
+
+# State navigasi halaman dan data hasil analisis
 if "page" not in st.session_state:
     st.session_state.page = "Beranda"
 if "video_path" not in st.session_state:
     st.session_state.video_path = None
 if "analysis_results" not in st.session_state:
     st.session_state.analysis_results = None
+if "metrics" not in st.session_state:
+    st.session_state.metrics = None
+
 
 # --- MODAL PANDUAN VIDEO ---
 @st.dialog("Panduan Pengambilan Video Lari")
 def show_guide_dialog():
     st.markdown("""
     Agar deteksi pose **MediaPipe** dan perhitungan sudut biomekanika akurat:
-    1. **Sudut Pengambilan:** Rekam dari **samping (side-view)** sejajar lintasan lari.
-    2. **Framing Penuh:** Pastikan seluruh tubuh dari kepala hingga ujung sepatu terlihat jelas dalam frame.
-    3. **Pencahayaan & Latar:** Gunakan pencahayaan terang dengan latar belakang yang kontras dengan pakaian lari.
-    4. **Durasi Ideal:** Gunakan klip video berdurasi **5–30 detik** dalam format `.MP4`, `.MKV`, `.AVI`, atau `.MOV`.
+1. **Sudut Pengambilan:** Rekam dari **samping (side-view)** sejajar lintasan lari.
+2. **Framing Penuh:** Pastikan seluruh tubuh dari kepala hingga ujung sepatu terlihat jelas dalam frame.
+3. **Pencahayaan & Latar:** Gunakan pencahayaan terang dengan latar belakang yang kontras dengan pakaian lari.
+4. **Durasi Ideal:** Gunakan klip video berdurasi **5–30 detik** dalam format `.MP4`, `.MKV`, `.AVI`, atau `.MOV`.
     """)
+
 
 # --- SIDEBAR NAVIGASI ---
 with st.sidebar:
@@ -68,7 +124,6 @@ with st.sidebar:
     inactive_color = "#FFFFFF"
     beranda_active = st.session_state.page == "Beranda"
 
-    # Cukup tulis nama filenya saja tanpa .png/.svg (sesuaikan dengan nama file di assets/icons/)
     icon_beranda = get_icon_uri("beranda")
     icon_analisis = get_icon_uri("analisis")
     icon_upload = get_icon_uri("upload")
@@ -130,6 +185,72 @@ with st.sidebar:
     [data-testid="stFileUploaderDropzone"]:hover [data-testid="stFileUploaderDropzoneInstructions"]::before {{
         transform: translateY(-2px);
     }}
+
+    /* Panel standar sudut ideal */
+    .ideal-ref-box {{
+        margin-top: 1rem;
+        background-color: #1E293B;
+        border: 1px solid #334155;
+        border-radius: 12px;
+        padding: 14px 16px;
+    }}
+    .ideal-ref-header {{
+        font-size: 0.85rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #E2E8F0;
+        text-transform: uppercase;
+        margin-bottom: 10px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }}
+    .ideal-ref-table {{
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.82rem;
+    }}
+    .ideal-ref-table th {{
+        text-align: left;
+        color: #94A3B8;
+        font-weight: 600;
+        padding: 6px 8px;
+        border-bottom: 1px solid #334155;
+    }}
+    .ideal-ref-table td {{
+        padding: 7px 8px;
+        color: #F1F5F9;
+        border-bottom: 1px solid rgba(51, 65, 85, 0.55);
+        vertical-align: middle;
+    }}
+    .ideal-ref-table tr:last-child td {{
+        border-bottom: none;
+    }}
+    .ideal-pill {{
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-weight: 600;
+        font-size: 0.78rem;
+        background-color: rgba(34, 197, 139, 0.16);
+        color: #22C58B;
+        border: 1px solid rgba(34, 197, 139, 0.35);
+        white-space: nowrap;
+    }}
+    .val-ok {{
+        color: #22C58B;
+        font-weight: 700;
+    }}
+    .val-warn {{
+        color: #FBBF24;
+        font-weight: 700;
+    }}
+    .ideal-desc-sub {{
+        display: block;
+        font-size: 0.73rem;
+        color: #94A3B8;
+        margin-top: 2px;
+    }}
     </style>
     """, unsafe_allow_html=True)
 
@@ -140,7 +261,8 @@ with st.sidebar:
     if st.button("Analisis", key="nav_analisis"):
         st.session_state.page = "Analisis"
         st.rerun()
-        
+
+
 # --- HALAMAN 1: BERANDA (MAIN PAGE) ---
 if st.session_state.page == "Beranda":
     uploaded_file = st.file_uploader(
@@ -159,6 +281,10 @@ if st.session_state.page == "Beranda":
     """, unsafe_allow_html=True)
 
     if uploaded_file is not None:
+        if st.session_state.video_path and os.path.exists(st.session_state.video_path):
+            os.remove(st.session_state.video_path)
+            st.session_state.video_path = None
+
         with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(uploaded_file.name)[1]) as tmp:
             tmp.write(uploaded_file.read())
             raw_video_path = tmp.name
@@ -168,15 +294,16 @@ if st.session_state.page == "Beranda":
                 analyzer = RunningBiomechanicsAnalyzer(model_path="models/pose_landmarker_full.task")
                 metrics, output_video_path = analyzer.process_video(raw_video_path)
                 st.session_state.video_path = output_video_path
+                st.session_state.metrics = metrics
                 st.session_state.analysis_results = evaluate_running_form(metrics)
 
                 st.session_state.page = "Analisis"
                 st.rerun()
             except Exception as e:
                 st.error(f"Terjadi kendala saat menganalisis video: {e}")
-                
-        st.session_state.page = "Analisis"
-        st.rerun()
+            finally:
+                if os.path.exists(raw_video_path):
+                    os.remove(raw_video_path)
 
     col_l, col_mid, col_r = st.columns([2, 1, 2])
     with col_mid:
@@ -192,7 +319,8 @@ if st.session_state.page == "Beranda":
         st.markdown(f'<div class="feature-card"><div class="feature-header"><div class="feature-icon-box">{render_icon("assets/icons/langkah_sm.png", 20)}</div><p class="feature-title">Langkah Kaki</p></div><p class="feature-desc">Analisis panjang langkah dan frekuensi (stride dan cadence)</p></div>', unsafe_allow_html=True)
     with c3:
         st.markdown(f'<div class="feature-card"><div class="feature-header"><div class="feature-icon-box">{render_icon("assets/icons/lengan_sm.png", 20)}</div><p class="feature-title">Gerakan Lengan</p></div><p class="feature-desc">Pastikan sudut dan ayunan tangan seimbang dan rileks</p></div>', unsafe_allow_html=True)
-    
+
+
 # --- HALAMAN 2: ANALISIS (ANALYSIS PAGE) ---
 elif st.session_state.page == "Analisis":
     has_video = (
@@ -201,7 +329,11 @@ elif st.session_state.page == "Analisis":
         and st.session_state.analysis_results is not None
     )
 
-    col_video, col_result = st.columns([1.15, 1], gap="large")
+    user_metrics = st.session_state.metrics or {}
+    is_portrait = has_video and bool(user_metrics.get("is_portrait", False))
+
+    col_ratios = [1.0, 1.15] if is_portrait else [1.15, 1.0]
+    col_video, col_result = st.columns(col_ratios, gap="large")
 
     with col_video:
         st.markdown('<div class="preview-wrapper"><div class="preview-label">Video Preview</div>', unsafe_allow_html=True)
@@ -210,6 +342,10 @@ elif st.session_state.page == "Analisis":
         else:
             st.info("Belum ada video yang diunggah. Silakan unggah video di menu Beranda.")
         st.markdown('</div>', unsafe_allow_html=True)
+
+        # Jika video Landscape (atau belum ada video), tabel ditaruh di bawah Video Preview
+        if not is_portrait:
+            render_ideal_standards_table(has_video, user_metrics)
 
     with col_result:
         st.markdown('<div class="analysis-heading">HASIL ANALISIS</div>', unsafe_allow_html=True)
@@ -265,12 +401,19 @@ elif st.session_state.page == "Analisis":
                 unsafe_allow_html=True
             )
 
+        # Jika video Portrait, tabel dipindahkan ke bawah kartu HASIL ANALISIS
+        if is_portrait:
+            render_ideal_standards_table(has_video, user_metrics)
+
         st.markdown("<br>", unsafe_allow_html=True)
         b_left, b_mid, b_right = st.columns([1, 1.2, 1])
         with b_mid:
             btn_label = "Selesai" if has_video else "Unggah Video"
             if st.button(btn_label, use_container_width=True):
+                if st.session_state.video_path and os.path.exists(st.session_state.video_path):
+                    os.remove(st.session_state.video_path)
                 st.session_state.video_path = None
                 st.session_state.analysis_results = None
+                st.session_state.metrics = None
                 st.session_state.page = "Beranda"
                 st.rerun()
