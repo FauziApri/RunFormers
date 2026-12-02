@@ -1,5 +1,7 @@
 import os
 import tempfile
+from collections.abc import Callable
+
 import cv2
 import numpy as np
 import mediapipe as mp
@@ -168,7 +170,16 @@ class RunningBiomechanicsAnalyzer:
 
             self._draw_text_with_degree(frame, txt, (bx, by), badge_scale, col, thickness)
 
-    def process_video(self, input_video_path: str):
+    def process_video(
+        self,
+        input_video_path: str,
+        progress_callback: Callable[[float], None] | None = None,
+    ):
+        """Analisis video dan kembalikan (metrics, output_video_path).
+
+        progress_callback menerima nilai 0.0-1.0 berisi perkiraan progres
+        pemrosesan frame, berguna untuk menampilkan loading bar di UI.
+        """
         cap = cv2.VideoCapture(input_video_path)
         if not cap.isOpened():
             raise ValueError("Gagal membuka file video.")
@@ -176,6 +187,8 @@ class RunningBiomechanicsAnalyzer:
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+        progress_step = max(1, total_frames // 100)
 
         out, output_video_path = self._create_browser_video_writer(width, height, fps)
 
@@ -302,6 +315,10 @@ class RunningBiomechanicsAnalyzer:
                     )
 
                 out.write(frame)
+
+                if progress_callback is not None and total_frames > 0:
+                    if frame_idx >= total_frames or frame_idx % progress_step == 0:
+                        progress_callback(min(frame_idx / total_frames, 0.99))
         finally:
             cap.release()
             out.release()
@@ -332,4 +349,7 @@ class RunningBiomechanicsAnalyzer:
             "avg_elbow_angle": float(np.mean(elbow_angles)),
             "is_portrait": height > width,
         }
+        if progress_callback is not None:
+            progress_callback(1.0)
+
         return metrics, output_video_path

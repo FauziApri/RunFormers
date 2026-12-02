@@ -101,6 +101,10 @@ if "analysis_results" not in st.session_state:
     st.session_state.analysis_results = None
 if "metrics" not in st.session_state:
     st.session_state.metrics = None
+if "raw_video_path" not in st.session_state:
+    st.session_state.raw_video_path = None
+if "uploaded_file_id" not in st.session_state:
+    st.session_state.uploaded_file_id = None
 
 
 # --- MODAL PANDUAN VIDEO ---
@@ -264,11 +268,13 @@ with st.sidebar:
 
 
 # --- HALAMAN 1: BERANDA (MAIN PAGE) ---
-if st.session_state.page == "Beranda":
+@st.fragment
+def render_video_upload():
     uploaded_file = st.file_uploader(
         "UPLOAD VIDEO FILE (.MP4, .MKV, .AVI, .MOV)",
         type=["mp4", "mkv", "avi", "mov"],
-        label_visibility="collapsed"
+        label_visibility="collapsed",
+        key="video_uploader",
     )
 
     st.markdown("""
@@ -280,34 +286,84 @@ if st.session_state.page == "Beranda":
     </script>
     """, unsafe_allow_html=True)
 
-    if uploaded_file is not None:
+    if uploaded_file is None:
+        if st.session_state.raw_video_path and os.path.exists(st.session_state.raw_video_path):
+            os.remove(st.session_state.raw_video_path)
+        st.session_state.raw_video_path = None
+        st.session_state.uploaded_file_id = None
+        return
+
+    # Simpan file unggahan ke file sementara hanya saat file baru dipilih,
+    # supaya tidak ada analisis atau penyimpanan ulang pada rerun berikutnya.
+    if st.session_state.uploaded_file_id != uploaded_file.file_id:
         if st.session_state.video_path and os.path.exists(st.session_state.video_path):
             os.remove(st.session_state.video_path)
-            st.session_state.video_path = None
+        if st.session_state.raw_video_path and os.path.exists(st.session_state.raw_video_path):
+            os.remove(st.session_state.raw_video_path)
 
         with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(uploaded_file.name)[1]) as tmp:
-            tmp.write(uploaded_file.read())
+            tmp.write(uploaded_file.getbuffer())
             raw_video_path = tmp.name
 
-        with st.spinner("Menganalisis postur, langkah kaki, dan ayunan lengan..."):
-            try:
-                analyzer = RunningBiomechanicsAnalyzer(model_path="models/pose_landmarker_full.task")
-                metrics, output_video_path = analyzer.process_video(raw_video_path)
-                st.session_state.video_path = output_video_path
-                st.session_state.metrics = metrics
-                st.session_state.analysis_results = evaluate_running_form(metrics)
+        st.session_state.raw_video_path = raw_video_path
+        st.session_state.uploaded_file_id = uploaded_file.file_id
+        st.session_state.video_path = None
+        st.session_state.metrics = None
+        st.session_state.analysis_results = None
 
-                st.session_state.page = "Analisis"
-                st.rerun()
-            except Exception as e:
-                st.error(f"Terjadi kendala saat menganalisis video: {e}")
-            finally:
-                if os.path.exists(raw_video_path):
-                    os.remove(raw_video_path)
+    size_mb = uploaded_file.size / (1024 * 1024)
+    st.info(
+        f"**{uploaded_file.name}** ({size_mb:.1f} MB) sudah siap. "
+        "Periksa kembali videonya, lalu jalankan analisis.",
+        title="Video berhasil diunggah",
+        icon=":material/check_circle:",
+    )
+
+    if st.button(
+        "Jalankan analisis",
+        type="primary",
+        icon=":material/play_arrow:",
+        width="stretch",
+        key="run_analysis",
+    ):
+        raw_video_path = st.session_state.raw_video_path
+        if not raw_video_path or not os.path.exists(raw_video_path):
+            st.error("File video sementara tidak ditemukan. Silakan unggah ulang video.")
+            return
+
+        progress_bar = st.progress(0.0, text="Menyiapkan model dan membuka video...")
+
+        def update_progress(progress: float) -> None:
+            value = min(max(progress, 0.0), 1.0)
+            progress_bar.progress(value, text=f"Menganalisis video... {round(value * 100)}%")
+
+        try:
+            analyzer = RunningBiomechanicsAnalyzer(model_path="models/pose_landmarker_full.task")
+            metrics, output_video_path = analyzer.process_video(
+                raw_video_path,
+                progress_callback=update_progress,
+            )
+            st.session_state.video_path = output_video_path
+            st.session_state.metrics = metrics
+            st.session_state.analysis_results = evaluate_running_form(metrics)
+            progress_bar.progress(1.0, text="Analisis selesai (100%), membuka hasil...")
+        except Exception as e:
+            progress_bar.empty()
+            st.error(f"Terjadi kendala saat menganalisis video: {e}")
+        else:
+            if os.path.exists(raw_video_path):
+                os.remove(raw_video_path)
+            st.session_state.raw_video_path = None
+            st.session_state.page = "Analisis"
+            st.rerun()
+
+
+if st.session_state.page == "Beranda":
+    render_video_upload()
 
     col_l, col_mid, col_r = st.columns([2, 1, 2])
     with col_mid:
-        if st.button("Lihat Panduan", use_container_width=True):
+        if st.button("Lihat Panduan", width="stretch"):
             show_guide_dialog()
 
     st.markdown('<div class="section-heading">Apa yang bisa dianalisis?</div>', unsafe_allow_html=True)
@@ -409,10 +465,14 @@ elif st.session_state.page == "Analisis":
         b_left, b_mid, b_right = st.columns([1, 1.2, 1])
         with b_mid:
             btn_label = "Selesai" if has_video else "Unggah Video"
-            if st.button(btn_label, use_container_width=True):
+            if st.button(btn_label, width="stretch"):
                 if st.session_state.video_path and os.path.exists(st.session_state.video_path):
                     os.remove(st.session_state.video_path)
+                if st.session_state.raw_video_path and os.path.exists(st.session_state.raw_video_path):
+                    os.remove(st.session_state.raw_video_path)
                 st.session_state.video_path = None
+                st.session_state.raw_video_path = None
+                st.session_state.uploaded_file_id = None
                 st.session_state.analysis_results = None
                 st.session_state.metrics = None
                 st.session_state.page = "Beranda"
